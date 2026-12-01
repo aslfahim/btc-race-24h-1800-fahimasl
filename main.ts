@@ -10,7 +10,9 @@
 //   * EXIT on a 200bp trailing stop measured from the highest close seen
 //     since entry, or after 900 bars (~15h) at the latest. The trail is the
 //     real protection: it caps the give-back on a reversal or a slow bleed
-//     at about 2% of equity, whatever the window does after entry.
+//     at about 2% of equity, whatever the window does after entry. A second
+//     stop at the same distance below the entry close covers a ride that
+//     opens into an immediate fall, before any peak has formed.
 //   * NO RE-ENTRY after the first ride ends. Re-entering in the flat second
 //     half of the dev window bled money in the sweep (H2-only -10.25 USDC
 //     for the multi-entry version); one patient ride, then cash, is the
@@ -66,6 +68,11 @@ const ride = {
   entrySeq: -1,
   // Highest close seen since entry; the trailing stop hangs off this.
   peakClose: 0n,
+  // Close of the batch on which the position first appeared (the fill
+  // bar's close): the entry stop hangs off this, so a ride that opens
+  // into an immediate fall is capped at TRAIL_BPS below its entry close
+  // even before any peak has formed.
+  entryClose: 0n,
   // Client ids of orders sent but not yet answered, so a rejected order is
   // retried once and a filled one is never sent twice.
   pendingBuy: null as string | null,
@@ -100,6 +107,7 @@ function onBatch(state: BarsState, batch: Batch): OrderInput[] {
       ride.entered = true;
       ride.entrySeq = state.seq;
       ride.peakClose = close;
+      ride.entryClose = close;
     }
     if (close > ride.peakClose) ride.peakClose = close;
 
@@ -107,9 +115,13 @@ function onBatch(state: BarsState, batch: Batch): OrderInput[] {
     // fallen TRAIL_BPS below the peak close since entry.
     const trailHit =
       close * BPS_DENOM < ride.peakClose * (BPS_DENOM - BigInt(TRAIL_BPS));
+    // Entry stop: the same distance below the entry close, so a ride that
+    // opens into an immediate fall is capped even before a peak forms.
+    const stopHit =
+      close * BPS_DENOM < ride.entryClose * (BPS_DENOM - BigInt(TRAIL_BPS));
     // Time stop: never hold longer than MAX_HOLD_BARS.
     const holdHit = state.seq - ride.entrySeq >= MAX_HOLD_BARS;
-    if ((trailHit || holdHit) && ride.pendingSell === null) {
+    if ((trailHit || stopHit || holdHit) && ride.pendingSell === null) {
       const id = state.clientId();
       ride.pendingSell = id;
       return [
